@@ -1,6 +1,11 @@
 package com.workspacefinder.app;
 
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -50,6 +55,9 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this); results = new LinearLayout(this); results.setOrientation(1); scroll.addView(results);
         page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         setContentView(page);
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel("downloads", "다운로드", NotificationManager.IMPORTANCE_DEFAULT));
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 12);
         String saved = getPreferences(0).getString("folder",null);
         if(saved != null) { root=Uri.parse(saved); folder.setText("선택한 폴더: "+DocumentsContract.getTreeDocumentId(root)); }
         search.setOnClickListener(v -> startSearch());
@@ -81,6 +89,9 @@ public class MainActivity extends Activity {
                 for(Item item:list) {
                     TextView row=new TextView(this); row.setPadding(0,dp(10),0,dp(10));
                     row.setText(item.name+"\n"+item.path); results.addView(row);
+                    Button download=new Button(this); download.setText("다운로드");
+                    download.setOnClickListener(v -> downloadFiles(new ArrayList<>(Collections.singletonList(item))));
+                    results.addView(download);
                 }
                 search.setEnabled(true); save.setEnabled(!list.isEmpty());
             });
@@ -105,7 +116,11 @@ public class MainActivity extends Activity {
         } catch(Exception e) { errors[0]++; }
     }
     private void saveAll() {
-        ArrayList<Item> snapshot=new ArrayList<>(found); save.setEnabled(false); search.setEnabled(false); status.setText("다운로드 중...");
+        downloadFiles(new ArrayList<>(found));
+    }
+    private void downloadFiles(ArrayList<Item> snapshot) {
+        save.setEnabled(false); search.setEnabled(false); status.setText("다운로드 중...");
+        notifyDownload("파일 " + snapshot.size() + "개 다운로드 중...", "다운로드를 진행하고 있어요.", true);
         worker.execute(() -> {
             int success=0; ArrayList<String> failures=new ArrayList<>(); ContentResolver resolver=getContentResolver();
             for(Item item:snapshot) {
@@ -114,7 +129,7 @@ public class MainActivity extends Activity {
                     ContentValues values=new ContentValues();
                     values.put(MediaStore.Downloads.DISPLAY_NAME,item.name);
                     values.put(MediaStore.Downloads.MIME_TYPE,"application/octet-stream");
-                    values.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/WorkspaceFinder");
+                    values.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);
                     values.put(MediaStore.Downloads.IS_PENDING,1);
                     dest=resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values);
                     if(dest==null) throw new IOException("저장할 파일을 만들 수 없음");
@@ -126,11 +141,22 @@ public class MainActivity extends Activity {
                 } catch(Exception e) { if(dest!=null) resolver.delete(dest,null,null); failures.add(item.path+": "+e.getClass().getSimpleName()); }
             }
             final int count=success;
+            notifyDownload("다운로드 완료", count + " / " + snapshot.size() + "개 저장됨", false);
             runOnUiThread(() -> {
-                status.setText("저장 완료: "+count+" / "+snapshot.size()+"개\n경로: 다운로드/WorkspaceFinder"+(failures.isEmpty()?"":"\n실패: "+String.join(", ",failures)));
+                status.setText("저장 완료: "+count+" / "+snapshot.size()+"개\n경로: 다운로드"+(failures.isEmpty()?"":"\n실패: "+String.join(", ",failures)));
                 search.setEnabled(true); save.setEnabled(!found.isEmpty());
             });
         });
+    }
+    private void notifyDownload(String title, String text, boolean progress) {
+        try {
+            Notification.Builder b=new Notification.Builder(this, "downloads")
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle(title).setContentText(text).setOnlyAlertOnce(true)
+                .setOngoing(progress).setAutoCancel(!progress);
+            if(progress) b.setProgress(0,0,true);
+            getSystemService(NotificationManager.class).notify(1001,b.build());
+        } catch(SecurityException ignored) {}
     }
     private void toast(String text) { Toast.makeText(this,text,Toast.LENGTH_LONG).show(); }
     @Override protected void onDestroy() { super.onDestroy(); worker.shutdown(); }
